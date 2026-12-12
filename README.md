@@ -6,6 +6,8 @@
 
 Harness Pocket is an independent Android fork of [DSH Mobile](https://github.com/sorsama/deepseek-harness-mobile). Connect to your own [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) host or run Harness on a supported phone without Termux. Pocket is a client and runtime wrapper, not a model or a model subscription.
 
+[**Download the Android APK (v0.25.6)**](https://github.com/gennadyyvorobev-max/harness-pocket/releases/download/v0.25.6/Harness-Pocket-0.25.6.apk) · [Release notes](https://github.com/gennadyyvorobev-max/harness-pocket/releases/tag/v0.25.6)
+
 ## What you can do
 
 - **Get files in chat.** Ask for a spreadsheet, report, or slide deck, then open or save the supported file from its card. The on-device runtime includes an offline renderer for XLSX, DOCX, PDF, and PPTX. Model responses may still require an internet connection and a provider key.
@@ -16,7 +18,7 @@ Harness Pocket is an independent Android fork of [DSH Mobile](https://github.com
 
 ## Get started
 
-1. Build the Android preview from source (see below).
+1. Download the Android preview APK above, or build it from source (see below).
 2. Open Pocket. Pair it with a trusted Harness host, or pick **This phone** to download the local runtime on a supported 64-bit Android device. The APK and runtime are separate downloads. Allow about 2 GB of free storage for setup.
 3. Select a model. If the selected Harness instance does not have a provider configured, add one there. Do not paste API keys into chat.
 4. Try: **“Create an Excel budget with three line items and a formula for the total. Attach the XLSX.”**
