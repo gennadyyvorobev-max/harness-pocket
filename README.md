@@ -6,8 +6,6 @@
 
 Harness Pocket is an independent Android fork of [DSH Mobile](https://github.com/sorsama/deepseek-harness-mobile). Connect to your own [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) host or run Harness on a supported phone without Termux. Pocket is a client and runtime wrapper, not a model or a model subscription.
 
-**По-русски:** Harness Pocket — неофициальная мобильная версия клиента DeepSeek Harness для Android. Подключись к Harness на ПК или VPS либо запусти среду на поддерживаемом телефоне без Termux. Готовые Excel, Word, PDF и презентации можно открыть из чата.
-
 ## What you can do
 
 - **Get files in chat.** Ask for a spreadsheet, report, or slide deck, then open or save the supported file from its card. The on-device runtime includes an offline renderer for XLSX, DOCX, PDF, and PPTX. Model responses may still require an internet connection and a provider key.
