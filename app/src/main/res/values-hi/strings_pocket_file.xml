@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="pocket_file_outside_project">यह फ़ाइल मौजूदा प्रोजेक्ट से बाहर है।</string>
+    <string name="pocket_office_ready">दस्तावेज़ तैयार है</string>
+    <string name="pocket_office_save_to_open">एक कॉपी सेव करें और उसे अपने पसंदीदा Office ऐप में खोलें।</string>
+</resources>

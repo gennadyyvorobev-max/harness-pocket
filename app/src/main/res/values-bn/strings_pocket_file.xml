@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="pocket_file_outside_project">এই ফাইলটি বর্তমান প্রকল্পের বাইরে আছে।</string>
+    <string name="pocket_office_ready">নথি প্রস্তুত</string>
+    <string name="pocket_office_save_to_open">একটি কপি সংরক্ষণ করে আপনার পছন্দের Office অ্যাপে খুলুন।</string>
+</resources>

@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Pocket is distributed to the owner as a test APK: do not expose the upstream ADB-only
+     runtime control activity to other apps. Instrumentation uses the normal UI. -->
+<manifest />

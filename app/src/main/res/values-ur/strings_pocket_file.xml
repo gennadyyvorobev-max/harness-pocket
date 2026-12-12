@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="pocket_file_outside_project">یہ فائل موجودہ پروجیکٹ سے باہر ہے۔</string>
+    <string name="pocket_office_ready">دستاویز تیار ہے</string>
+    <string name="pocket_office_save_to_open">ایک کاپی محفوظ کریں اور اسے اپنی پسندیدہ Office ایپ میں کھولیں۔</string>
+</resources>

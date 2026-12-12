@@ -1,0 +1,296 @@
+package com.labteto.dshmobile.ui.screens.main.preview
+
+import android.content.ContentResolver
+import android.content.Context
+import android.net.Uri
+import android.provider.DocumentsContract
+import com.labteto.dshmobile.R
+import com.labteto.dshmobile.core.wire.DshApiClient
+import com.labteto.dshmobile.core.wire.RpcResult
+import com.labteto.dshmobile.core.wire.dto.WorkspaceByteRange
+import com.labteto.dshmobile.core.wire.dto.WorkspaceByteReadOptions
+import com.labteto.dshmobile.core.wire.dto.WorkspaceFileRange
+import com.labteto.dshmobile.core.wire.dto.WorkspaceFileStat
+import com.labteto.dshmobile.data.SessionStore
+import com.labteto.dshmobile.ui.screens.main.ComposerKey
+import com.labteto.dshmobile.ui.screens.main.PreviewTab
+import com.labteto.dshmobile.ui.screens.main.isPocketArtifactInWorkspace
+import com.labteto.dshmobile.ui.screens.main.requireValue
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+
+/** Office attachments have a native save surface instead of a misleading ZIP directory. */
+private val pocketOfficeExtensions = setOf("pptx", "docx", "xlsx", "odt", "ods", "odp")
+internal fun PreviewTab.isPocketOfficeArtifact(type: FileType? = this.type): Boolean =
+    pocketArtifactRoot != null && type?.extension in pocketOfficeExtensions
+
+/** The window a copy is streamed in; the same size the wire's byte range defaults to. */
+private const val SAVE_WINDOW = 256 * 1024
+
+/**
+ * Whether a refusal from the host means "this file is bigger than I will send". The host does not
+ * publish a dedicated code, so the wording of the code and message is all there is to go on.
+ */
+internal fun looksTooLarge(code: String, message: String?): Boolean {
+    val text = (code + " " + message.orEmpty()).lowercase()
+    return "too-large" in text || "too large" in text || "toolarge" in text || "exceeds" in text
+}
+
+/**
+ * Brings one [PreviewTab] up to date from the host: what the file is, then the text or bytes its
+ * kind needs. All of it is written into the tab, so the tab can be switched away from and back to
+ * without losing its place, and the inline preview and the full viewer read the same state.
+ *
+ * Reads stay inside the caps ([MAX_PREVIEW_BYTES], [MAX_PREVIEW_TEXT]). A file over its cap is not
+ * an error: the tab is marked [PreviewTab.tooLarge] and the body offers to save a copy, which
+ * streams the file without holding it in memory.
+ */
+internal class PreviewLoader(
+    /** The host's API, or null while there is no connection to it. */
+    private val api: () -> DshApiClient?,
+    private val sessionId: String,
+    private val tab: PreviewTab,
+    private val scope: CoroutineScope,
+    /** A string resource by id. */
+    private val string: (Int) -> String,
+    private val resolver: () -> ContentResolver,
+    private val onDirectory: () -> Unit,
+) {
+    constructor(
+        store: SessionStore,
+        key: ComposerKey,
+        tab: PreviewTab,
+        context: Context,
+        scope: CoroutineScope,
+        onDirectory: () -> Unit,
+    ) : this({ store.apiForHost(key.host) }, key.sessionId, tab, scope, context::getString, context::getContentResolver, onDirectory)
+
+    /** The stat the read in flight is working from, once it has one. Only touched on the scope's thread. */
+    private var reading: WorkspaceFileStat? = null
+
+    /**
+     * Loads what is missing; with [more], the next page of a paged text file.
+     *
+     * One read runs at a time. The tab can be told to start over while one is in flight: Refresh
+     * and Retry do it, and so does the host reporting the file changed, which clears the tab's stat
+     * from outside this class. That read's answer belongs to the file as it was, so when it ends
+     * with the stat gone it is dropped and the file is read again. Leaving it would strand the tab
+     * with old content, or an error, and no stat, which nothing would ever load out of.
+     */
+    fun load(more: Boolean = false) {
+        if (tab.busy) return
+        tab.busy = true
+        tab.error = null
+        scope.launch {
+            var startOver = false
+            try {
+                run(more)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                tab.error = e.message ?: string(R.string.panel_failed)
+            } finally {
+                startOver = reading != null && tab.stat == null
+                reading = null
+                tab.busy = false
+            }
+            if (startOver) {
+                forget()
+                load()
+            }
+        }
+    }
+
+    /**
+     * Forgets what was loaded and reads the file again. The read is started here, not left to the
+     * stat change: after a load that failed before it had a stat (offline, file gone) the stat is
+     * already null, nothing changes, and a Retry that only cleared the error left a blank preview.
+     */
+    fun refresh() {
+        forget()
+        tab.stat = null
+        load()
+    }
+
+    private fun forget() {
+        tab.error = null
+        tab.text = null
+        tab.bytes = null
+    }
+
+    private fun verifyArtifactPath(absolutePath: String) {
+        val root = tab.pocketArtifactRoot ?: return
+        if (!isPocketArtifactInWorkspace(absolutePath, root)) {
+            error(string(R.string.pocket_file_outside_project))
+        }
+    }
+
+    private suspend fun run(more: Boolean) {
+        val api = api() ?: error(string(R.string.common_offline))
+        val statResult = api.workspaceFileStat(sessionId, tab.path)
+        // A reference guessed to be a file that names a folder (`.github`): browse it.
+        if (tab.pocketArtifactRoot == null && statResult is RpcResult.Err && statResult.error.code == "workspace-file/not-regular-file" &&
+            ((statResult.error.details as? JsonObject)?.get("kind") as? JsonPrimitive)?.content == "directory"
+        ) {
+            onDirectory()
+            return
+        }
+        val stat = statResult.requireValue()
+        verifyArtifactPath(stat.absolutePath)
+        val changed = stat.version != tab.stat?.version
+        if (changed) {
+            tab.text = null
+            tab.bytes = null
+            tab.head = null
+            tab.nextLine = 1
+            tab.eof = false
+            tab.tooLarge = false
+            tab.capped = false
+            tab.detail = null
+            // A type read from the bytes may be different for new bytes; one from the name is not.
+            if (tab.type?.sniffed == true) tab.type = null
+        }
+        tab.stat = stat
+        reading = stat
+        var type = tab.type ?: detectFileType(tab.path)
+        if (type == null) {
+            val head = readHead(api)
+            tab.head = head
+            type = detectFileType(tab.path, null, head) ?: FileType(PreviewKind.Binary, "bin", sniffed = true)
+        }
+        tab.type = type
+        if (tab.isPocketOfficeArtifact(type)) return
+        when (type.source) {
+            PreviewSource.Bytes -> loadBytes(api, stat)
+            PreviewSource.Head -> if (tab.head == null) tab.head = readHead(api)
+            PreviewSource.Text -> if (type.needsWholeText) loadWhole(api, stat) else loadPage(api, stat, more, changed)
+        }
+    }
+
+    private suspend fun readHead(api: DshApiClient): ByteArray =
+        api.workspaceFileReadBytes(
+            sessionId, tab.path, WorkspaceByteReadOptions(range = WorkspaceByteRange(0, HEAD_BYTES)),
+        ).requireValue().also { verifyArtifactPath(it.absolutePath) }.data
+
+    private suspend fun loadBytes(api: DshApiClient, stat: WorkspaceFileStat) {
+        if (tab.bytes != null || tab.tooLarge) return
+        if ((stat.bytes ?: 0) > MAX_PREVIEW_BYTES) {
+            tab.tooLarge = true
+            return
+        }
+        val result = api.workspaceFileReadBytes(sessionId, tab.path)
+        if (result is RpcResult.Err && looksTooLarge(result.error.code, result.error.message)) {
+            tab.tooLarge = true
+            return
+        }
+        val data = result.requireValue()
+        verifyArtifactPath(data.absolutePath)
+        if (data.version != stat.version) error(string(R.string.panel_changed))
+        if (data.data.size > MAX_PREVIEW_BYTES) {
+            tab.tooLarge = true
+            return
+        }
+        tab.bytes = data.data
+        tab.eof = true
+    }
+
+    /** A document that only means something whole (JSON, a notebook): one read, never a page at a time. */
+    private suspend fun loadWhole(api: DshApiClient, stat: WorkspaceFileStat) {
+        if (tab.text != null || tab.tooLarge) return
+        if ((stat.bytes ?: 0) > MAX_PREVIEW_TEXT) {
+            tab.tooLarge = true
+            return
+        }
+        val result = api.workspaceFileReadBytes(sessionId, tab.path)
+        if (result is RpcResult.Err && looksTooLarge(result.error.code, result.error.message)) {
+            tab.tooLarge = true
+            return
+        }
+        val data = result.requireValue()
+        verifyArtifactPath(data.absolutePath)
+        if (data.version != stat.version) error(string(R.string.panel_changed))
+        if (data.data.size > MAX_PREVIEW_TEXT) {
+            tab.tooLarge = true
+            return
+        }
+        tab.text = String(data.data, Charsets.UTF_8)
+        tab.eof = true
+    }
+
+    private suspend fun loadPage(api: DshApiClient, stat: WorkspaceFileStat, more: Boolean, changed: Boolean) {
+        if (tab.tooLarge || (tab.text != null && !more)) return
+        val data = api.workspaceFileRead(sessionId, tab.path, WorkspaceFileRange(tab.nextLine)).requireValue()
+        verifyArtifactPath(data.absolutePath)
+        if (data.version != stat.version) error(string(R.string.panel_changed))
+        val current = tab.text.orEmpty()
+        if (current.length + data.text.length > MAX_PREVIEW_TEXT) {
+            // Nothing shown yet means the very first page is over the cap; otherwise stop growing.
+            if (current.isEmpty()) tab.tooLarge = true else tab.capped = true
+            return
+        }
+        tab.text = if (more && !changed) current + "\n" + data.text else data.text
+        tab.nextLine = data.offset + data.lines
+        tab.eof = data.eof || data.lines == 0
+    }
+
+    /**
+     * Writes the file to [uri] (a document the person picked). Bytes already in the tab are written
+     * as they are; otherwise the file is streamed from the host a window at a time, so a file over
+     * the preview cap can still be saved. Returns whether it worked; a failed copy is deleted.
+     */
+    suspend fun saveTo(uri: Uri): Boolean = withContext(Dispatchers.IO) {
+        tab.saving = true
+        try {
+            val resolver = resolver()
+            val out = resolver.openOutputStream(uri, "wt") ?: error("no output stream")
+            try {
+                out.use { stream ->
+                    val loaded = tab.bytes
+                    if (loaded != null) stream.write(loaded) else streamTo(stream)
+                }
+                true
+            } catch (e: Exception) {
+                runCatching { DocumentsContract.deleteDocument(resolver, uri) }
+                throw e
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            false
+        } finally {
+            tab.saving = false
+        }
+    }
+
+    /** Streams the file as the host has it now to [out], a window at a time. */
+    internal suspend fun streamTo(out: java.io.OutputStream) {
+        val api = api() ?: error(string(R.string.common_offline))
+        if (tab.pocketArtifactRoot != null) {
+            // Check the resolved target before requesting even the first download window.
+            val stat = api.workspaceFileStat(sessionId, tab.path).requireValue()
+            verifyArtifactPath(stat.absolutePath)
+        }
+        // Every window has to come from one version of the file, and that version is the first
+        // window's, not the tab's stat. The stat is as old as the preview: held to it, a file that
+        // was written again since (a zip the agent rebuilt) could not be saved until a refresh.
+        var version: String? = null
+        var offset = 0L
+        while (true) {
+            val data = api.workspaceFileReadBytes(
+                sessionId, tab.path, WorkspaceByteReadOptions(range = WorkspaceByteRange(offset, SAVE_WINDOW)),
+            ).requireValue()
+            verifyArtifactPath(data.absolutePath)
+            if (version == null) version = data.version
+            if (data.version != version) error(string(R.string.panel_changed))
+            if (data.data.isEmpty()) break
+            out.write(data.data)
+            offset += data.data.size
+            if (data.eof) break
+        }
+    }
+}

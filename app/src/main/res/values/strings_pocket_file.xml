@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="pocket_file_outside_project">This file is outside the current project.</string>
+    <string name="pocket_office_ready">Document ready</string>
+    <string name="pocket_office_save_to_open">Save a copy and open it in your preferred Office app.</string>
+</resources>
